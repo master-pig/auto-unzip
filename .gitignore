@@ -20,6 +20,7 @@ htmlcov/
 # ============================================================
 AutoUnzip.exe
 _internal/
+dist/
 build/pyi/
 build/pyi2/
 build/dist2/
@@ -29,6 +30,9 @@ build/_p2w/
 build/_probe*/
 build/probe_*.py
 *.spec
+*.zip
+*.7z
+!src/assets/*.7z
 
 # ============================================================
 #  运行时产物
