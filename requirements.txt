@@ -1,0 +1,5 @@
+# 运行期依赖：无（解压由内置的 _internal\7z.exe 完成）
+# 以下仅用于开发：跑测试、打包。
+
+pytest>=7.0
+pyinstaller>=6.0
