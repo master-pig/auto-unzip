@@ -65,3 +65,19 @@ def test_falls_back_when_first_dir_unwritable(tmp_path):
     # 首选失败后应该落到别处，而不是返回 unavailable
     assert not str(path).startswith("unavailable"), f"全部目录都失败了: {path}"
     logging_setup.reset()
+
+
+def test_disk_log_hides_home_but_ui_keeps_path(tmp_path):
+    from pathlib import Path
+
+    lines = []
+    path = logging_setup.setup_logging(lines.append, preferred_dir=tmp_path)
+    try:
+        message = str(Path.home() / "archive.zip")
+        logging_setup.log(message)
+        assert message in lines[-1]
+        saved = path.read_text(encoding="utf-8")
+        assert str(Path.home()) not in saved
+        assert "%USERPROFILE%" in saved
+    finally:
+        logging_setup.reset()

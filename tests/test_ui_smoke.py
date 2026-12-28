@@ -32,7 +32,7 @@ def test_window_builds(tmp_path, monkeypatch):
     from core import config, logging_setup
 
     monkeypatch.setattr(config, "CONFIG_PATH", tmp_path / "config.json")
-    monkeypatch.setattr(logging_setup, "LOG_DIR", tmp_path / "logs")
+    monkeypatch.setenv("APPDATA", str(tmp_path))
 
     from ui.window import MainWindow
 
@@ -50,7 +50,7 @@ def test_delete_button_locked_until_done(tmp_path, monkeypatch):
     from core import config, logging_setup
 
     monkeypatch.setattr(config, "CONFIG_PATH", tmp_path / "config.json")
-    monkeypatch.setattr(logging_setup, "LOG_DIR", tmp_path / "logs")
+    monkeypatch.setenv("APPDATA", str(tmp_path))
 
     from ui.window import MainWindow
 
@@ -67,7 +67,7 @@ def test_log_appends_to_widget(tmp_path, monkeypatch):
     from core import config, logging_setup
 
     monkeypatch.setattr(config, "CONFIG_PATH", tmp_path / "config.json")
-    monkeypatch.setattr(logging_setup, "LOG_DIR", tmp_path / "logs")
+    monkeypatch.setenv("APPDATA", str(tmp_path))
 
     from ui.window import MainWindow
 
@@ -104,3 +104,24 @@ def test_ensure_tcl_sets_env_when_missing():
             else:
                 os.environ[key] = value
         ensure_tcl()
+
+
+def test_output_directory_requires_opt_in(tmp_path, monkeypatch):
+    from core import config, logging_setup
+    from ui.window import MainWindow
+
+    monkeypatch.setattr(config, "CONFIG_PATH", tmp_path / "config.json")
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    root = _make_root()
+    try:
+        window = MainWindow(root)
+        window.outdir_var.set(str(tmp_path))
+        window.always_outdir_var.set(True)
+        window._save_config("", "")
+        assert config.load_config().default_output_dir == tmp_path
+        window.always_outdir_var.set(False)
+        window._save_config("", "")
+        assert config.load_config().default_output_dir is None
+    finally:
+        logging_setup.reset()
+        root.destroy()

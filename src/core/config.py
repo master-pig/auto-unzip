@@ -13,6 +13,7 @@ import base64
 import ctypes
 import json
 import os
+import tempfile
 from ctypes import wintypes
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -139,8 +140,8 @@ def load_config() -> Config:
 
     out_dir = data.get("default_output_dir")
     return Config(
-        default_output_dir=Path(out_dir) if out_dir else None,
-        remember_password=bool(data.get("remember_password", False)),
+        default_output_dir=Path(out_dir) if isinstance(out_dir, str) and out_dir else None,
+        remember_password=data.get("remember_password") is True,
         password_1_enc=data.get("password_1_enc"),
         password_2_enc=data.get("password_2_enc"),
     )
@@ -164,14 +165,14 @@ def save_config(cfg: Config, password_1: str = "", password_2: str = "") -> None
         "password_2_enc": cfg.password_2_enc,
     }
 
+    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=CONFIG_PATH.parent, delete=False) as tmp:
+        temporary = Path(tmp.name)
     try:
-        CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-        CONFIG_PATH.write_text(
-            json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-    except OSError:
-        # 配置写不进去不该打断解压流程
-        pass
+        temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        temporary.replace(CONFIG_PATH)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def load_passwords(cfg: Config) -> tuple[str, str]:

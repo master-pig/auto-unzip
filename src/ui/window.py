@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import threading
+from collections.abc import Callable
 
 from core.envfix import ensure_tcl
 
@@ -28,7 +29,6 @@ from core.pipeline import Pipeline, Stage
 from core.volumes import discover
 
 APP_TITLE = "自动二重解压工具"
-STAGING_NAME = ".autounzip_staging"
 
 
 class MainWindow:
@@ -49,15 +49,14 @@ class MainWindow:
         self.pw2_var = tk.StringVar()
         self.remember_var = tk.BooleanVar(value=self.config_data.remember_password)
         self.outdir_var = tk.StringVar()
-        self.always_outdir_var = tk.BooleanVar(value=False)
+        self.always_outdir_var = tk.BooleanVar(value=bool(self.config_data.default_output_dir))
         self.status_var = tk.StringVar(value="等待选择压缩包")
         self.progress_var = tk.DoubleVar(value=0.0)
         self.show_pw_var = tk.BooleanVar(value=False)
 
         self._build_ui()
-        self._restore_config()
-
         self.log_path = logging_setup.setup_logging(self._append_log_threadsafe)
+        self._restore_config()
         logging_setup.log(f"日志文件：{self.log_path}")
         logging_setup.log(f"系统：{os.name} / Python {os.sys.version.split()[0]}")
         self._detect_kernel()
@@ -173,18 +172,6 @@ class MainWindow:
             if pw1:
                 logging_setup.log("已载入上次记住的密码")
 
-        self._restore_handoff()
-
-    def _restore_handoff(self) -> None:
-        """记录当前权限状态。"""
-        try:
-            import ctypes
-
-            is_admin = bool(ctypes.windll.shell32.IsUserAnAdmin())
-        except Exception:  # noqa: BLE001
-            is_admin = False
-        logging_setup.log("权限：管理员" if is_admin else "权限：普通用户")
-
     def _detect_kernel(self) -> None:
         """启动时确认解压内核可用。
 
@@ -195,15 +182,15 @@ class MainWindow:
             from core.archiver import find_seven_zip
 
             exe = find_seven_zip()
-            if exe:
+            if exe and (exe.name.lower() != "7z.exe" or exe.with_name("7z.dll").is_file()):
                 logging_setup.log(f"解压内核：{exe}")
                 self.kernel_ok = True
             else:
                 self.kernel_ok = False
-                logging_setup.log("找不到 7z.exe，无法解压")
+                logging_setup.log("缺少 7-Zip 组件，无法解压")
                 messagebox.showerror(
                     "缺少解压组件",
-                    "找不到 7z.exe，程序无法解压。\n\n"
+                    "缺少 7-Zip 组件，程序无法解压。\n\n"
                     "它通常位于程序目录的 _internal 文件夹里。请检查：\n"
                     "  • _internal\\7z.exe 和 _internal\\7z.dll 是否还在\n"
                     "  • 是否被安全软件隔离（查看隔离区并恢复）\n"
@@ -231,11 +218,7 @@ class MainWindow:
         except Exception:  # noqa: BLE001
             is_admin = False
 
-        self.is_admin = is_admin
-        if is_admin:
-            logging_setup.log("权限：管理员")
-        else:
-            logging_setup.log("权限：普通用户")
+        logging_setup.log("权限：管理员" if is_admin else "权限：普通用户")
 
     # ------------------------------------------------------------ 交互
 
@@ -310,38 +293,37 @@ class MainWindow:
 
         self._save_config(pw1, pw2)
 
-        self.start_btn.configure(state="disabled", text="解压中…")
         self.delete_btn.configure(state="disabled")
         self.progress_var.set(0)
-        self._set_status("正在解压…")
+        pipeline = Pipeline(logging_setup.log, progress_callback=self._set_progress_threadsafe)
+        self.pipeline = pipeline
+        self._start_worker("正在解压…", lambda: pipeline.start(source, pw1, pw2, outdir))
 
-        self.worker = threading.Thread(
-            target=self._run_pipeline, args=(source, pw1, pw2, outdir), daemon=True
-        )
+    def _start_worker(self, status: str, action: Callable[[], None]) -> None:
+        self.start_btn.configure(state="disabled", text="解压中…")
+        self._set_status(status)
+
+        def work() -> None:
+            try:
+                action()
+            except Exception as exc:
+                import traceback
+
+                logging_setup.log(traceback.format_exc())
+                self._ui_threadsafe(self._worker_finished, exc)
+            else:
+                self._ui_threadsafe(self._worker_finished, None)
+
+        self.worker = threading.Thread(target=work, daemon=True)
         self.worker.start()
 
-    def _run_pipeline(self, source: Path, pw1: str, pw2: str, outdir: Path) -> None:
-        try:
-            pipeline = Pipeline(logging_setup.log)
-            pipeline.progress_callback = self._set_progress_threadsafe
-            self.pipeline = pipeline
-            pipeline.start(source, pw1, pw2, outdir)
-        except Exception as exc:  # noqa: BLE001
-            import traceback
-
-            logging_setup.log(f"未预期的错误：{exc}")
-            logging_setup.log(traceback.format_exc())
-            self._after_pipeline()
-            self._ui_threadsafe(self._on_unexpected_error, exc)
+    def _worker_finished(self, error: Exception | None) -> None:
+        self.worker = None
+        self.start_btn.configure(state="normal", text="开始解压")
+        if error is not None:
+            self._on_unexpected_error(error)
             return
-
-        self._after_pipeline()
-        self._ui_threadsafe(self._on_finished)
-
-    def _after_pipeline(self) -> None:
-        self._ui_threadsafe(
-            lambda: self.start_btn.configure(state="normal", text="开始解压")
-        )
+        self._on_finished()
 
     def _on_finished(self) -> None:
         p = self.pipeline
@@ -349,6 +331,7 @@ class MainWindow:
             return
 
         if p.stage == Stage.DONE:
+            self.outdir_var.set(str(p.output_dir))
             # 解压成功时进度条必须走满。7z 的输出不一定到 100%，
             # 这里以最终状态为准强制补上，避免停在半路。
             self.progress_var.set(100)
@@ -361,14 +344,12 @@ class MainWindow:
                     f"解压完成，本次解出 {len(p.outputs)} 个文件。\n\n"
                     f"⚠ 你指定的位置无法写入，文件实际保存在：\n"
                     f"{p.output_dir}\n\n"
-                    "这是因为该文件夹需要管理员权限。\n"
-                    "如需解到原位置，请右键 AutoUnzip.exe →"
-                    "「以管理员身份运行」后重试。",
+                    "可通过「打开输出目录」查看本次文件。",
                 )
             else:
                 messagebox.showinfo(
                     "解压成功",
-                    f"已完成两层解压。\n\n输出目录：\n{p.output_dir}\n\n"
+                    f"解压完成。\n\n输出目录：\n{p.output_dir}\n\n"
                     f"本次解出 {len(p.outputs)} 个文件。\n\n"
                     "如果不再需要源压缩包，可以点「删除源文件和中间文件」。",
                 )
@@ -388,33 +369,7 @@ class MainWindow:
             self._handle_failure(p)
 
     def _handle_failure(self, p: Pipeline) -> None:
-        """失败时告诉用户真实原因，并给出可行的下一步。
-
-        写文件的失败有一类特殊原因：程序所在的文件夹被打了
-        `Low Integrity` 标签（Mandatory Integrity Control），此时进程
-        以低完整性运行，即使 ACL 显示完全控制也写不进普通目录。
-        这一点无法在程序内部修复，只能提示换位置运行——所以这里
-        直接给建议，不提供「提权重试」这种只治标的手段。
-        """
-        reason = p.failure_reason or ""
-
-        write_blocked = any(
-            keyword in reason
-            for keyword in ("暂存", "写入", "允许写入", "输出目录")
-        )
-
-        if not write_blocked:
-            messagebox.showerror("解压失败", reason)
-            return
-
-        messagebox.showerror(
-            "无法写入",
-            f"{reason}\n\n"
-            "如果目标文件夹看起来有完全控制权限，却仍然写不进去，\n"
-            "很可能是程序所在的位置带了「低完整性」标签。\n\n"
-            "解决办法：把 AutoUnzip.exe 和 _internal 文件夹\n"
-            "复制到桌面或下载目录，从那里运行。",
-        )
+        messagebox.showerror("解压失败", p.failure_reason)
 
     def _ask_choice(self, p: Pipeline) -> None:
         dlg = tk.Toplevel(self.root)
@@ -448,22 +403,9 @@ class MainWindow:
                 return
             dlg.grab_release()
             dlg.destroy()
-            index = selection[0]
-            self.start_btn.configure(state="disabled", text="解压中…")
-            self._set_status("正在解压第二层…")
-            threading.Thread(
-                target=self._run_choice, args=(p, index), daemon=True
-            ).start()
+            self._start_worker("正在解压第二层…", lambda: p.choose_candidate(selection[0]))
 
         ttk.Button(dlg, text="用这个解压", command=confirm).pack(pady=10)
-
-    def _run_choice(self, p: Pipeline, index: int) -> None:
-        try:
-            p.choose_candidate(index)
-        except Exception as exc:  # noqa: BLE001
-            logging_setup.log(f"选择后解压出错：{exc}")
-        self._ui_threadsafe(lambda: self.start_btn.configure(state="normal", text="开始解压"))
-        self._ui_threadsafe(self._on_finished)
 
     def _ask_retry(self, p: Pipeline) -> None:
         new_pw = simpledialog.askstring(
@@ -478,20 +420,9 @@ class MainWindow:
             return
 
         self.pw2_var.set(new_pw)
-        self.start_btn.configure(state="disabled", text="解压中…")
-        self._set_status("正在重试第二层…")
-
-        def work() -> None:
-            try:
-                p.retry_stage2(new_pw)
-            except Exception as exc:  # noqa: BLE001
-                logging_setup.log(f"重试出错：{exc}")
-            self._ui_threadsafe(
-                lambda: self.start_btn.configure(state="normal", text="开始解压")
-            )
-            self._ui_threadsafe(self._on_finished)
-
-        threading.Thread(target=work, daemon=True).start()
+        if self.remember_var.get():
+            self._save_config(self.pw1_var.get(), new_pw)
+        self._start_worker("正在重试第二层…", lambda: p.retry_stage2(new_pw))
 
     def _on_unexpected_error(self, exc: Exception) -> None:
         self._set_status(f"出错：{exc}")
@@ -542,10 +473,9 @@ class MainWindow:
         try:
             cfg = self.config_data
             cfg.remember_password = self.remember_var.get()
-            if self.always_outdir_var.get():
-                cfg.default_output_dir = Path(self.outdir_var.get().strip())
-            elif self.outdir_var.get().strip():
-                cfg.default_output_dir = Path(self.outdir_var.get().strip())
+            cfg.default_output_dir = (
+                Path(self.outdir_var.get().strip()) if self.always_outdir_var.get() else None
+            )
             save_config(cfg, password_1=pw1, password_2=pw2)
             logging_setup.log("配置已保存")
         except Exception as exc:  # noqa: BLE001

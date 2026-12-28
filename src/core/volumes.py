@@ -27,9 +27,10 @@
 from __future__ import annotations
 
 import re
-import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+
+from .archiver import run_listing
 
 # ---------------------------------------------------------------- 发现
 
@@ -112,30 +113,6 @@ class _Header:
     inner_type: str | None = None
 
 
-def _run_listing(seven_zip: Path, archive: Path, password: str = "") -> tuple[int, str]:
-    """运行 `7z l -slt` 读取元信息。
-
-    **必须传密码**：压缩包可能启用了「加密文件名」（7z 的 -mhe=on），
-    此时连列目录都需要密码。不传的话 7z 会弹出
-    `Enter password (will not be echoed):` 等待输入，在无控制台环境里
-    直接卡死（实测用户真实包就是这样失败的）。
-
-    即使密码为空也要显式传 `-p`，否则同样会触发交互提示。
-    """
-    try:
-        result = subprocess.run(
-            [str(seven_zip), "l", "-slt", f"-p{password}", str(archive)],
-            capture_output=True,
-            stdin=subprocess.DEVNULL,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-    except OSError as exc:
-        return -1, f"{exc}"
-    out = result.stdout.decode("utf-8", "replace")
-    err = result.stderr.decode("utf-8", "replace")
-    return result.returncode, out + err
-
-
 def _to_int(value: str | None) -> int | None:
     if value is None:
         return None
@@ -205,7 +182,7 @@ def inspect(seven_zip: Path, first_volume: Path, password: str = "") -> VolumeSe
     first_volume = Path(first_volume)
     files = discover(first_volume)
 
-    returncode, text = _run_listing(seven_zip, first_volume, password)
+    returncode, text = run_listing(seven_zip, first_volume, password)
     header = _parse_header(text) if returncode == 0 else _Header()
 
     return VolumeSet(
@@ -236,7 +213,7 @@ def check_complete(seven_zip: Path, path: Path, password: str = "") -> tuple[boo
     if not files:
         return False, f"找不到分卷组：{path.name}"
 
-    returncode, text = _run_listing(seven_zip, path, password)
+    returncode, text = run_listing(seven_zip, path, password)
     if returncode != 0:
         # 加密文件名的包（-mhe=on）密码不对时 7z 报
         # "Cannot open encrypted archive. Wrong password?"

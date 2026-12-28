@@ -68,3 +68,17 @@ desktop.ini
 
 # 开发过程文档（设计讨论与实施计划，非产品内容）
 docs/superpowers/
+
+# 本机配置、测试数据与临时工作目录
+/CON
+.superpowers/
+.env
+.env.*
+config.json
+.autounzip_staging*/
+AutoUnzip_autounzip_staging*/
+*.rar
+*.001
+*.7z.*
+*.zip.*
+pytest-of-*/

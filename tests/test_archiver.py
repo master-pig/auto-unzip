@@ -110,3 +110,34 @@ def test_progress_not_set_to_100_on_failure(tmp_path, seven_zip):
 
     assert result.ok is False
     assert seen[-1] == 0, f"失败后进度应归零，实际 {seen[-1]}"
+
+
+def test_password_only_sent_to_stdin(tmp_path, seven_zip, monkeypatch):
+    password = "中文 sample 123!"
+    archive = _make_7z(seven_zip, tmp_path / "src", password)
+    extractor = make_extractor(print)
+    run = subprocess.run
+    calls = []
+
+    def check_command(args, **kwargs):
+        assert all(password not in arg for arg in args)
+        assert kwargs["input"] == (password + "\n").encode("utf-8")
+        calls.append(args[1])
+        return run(args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", check_command)
+    assert extractor.list_entries(archive, password)
+    assert extractor.extract(archive, tmp_path / "out", password).ok
+    assert calls == ["l", "x"]
+
+
+def test_failed_kernel_probe_reports_windows_code(monkeypatch):
+    import pytest
+    from src.core.archiver import KernelNotFound
+
+    def failed(args, **kwargs):
+        return subprocess.CompletedProcess(args, 0xC0000142, b"", b"")
+
+    monkeypatch.setattr(subprocess, "run", failed)
+    with pytest.raises(KernelNotFound, match="0xC0000142"):
+        make_extractor(print)

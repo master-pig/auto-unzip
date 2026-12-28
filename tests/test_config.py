@@ -77,3 +77,12 @@ def test_passwords_not_stored_when_not_remembered(tmp_path, monkeypatch):
     loaded = config.load_config()
     pw1, pw2 = config.load_passwords(loaded)
     assert pw1 == "" and pw2 == ""
+
+
+def test_wrong_config_types_are_ignored(tmp_path, monkeypatch):
+    path = tmp_path / "config.json"
+    path.write_text('{"default_output_dir": 123, "remember_password": "false"}')
+    monkeypatch.setattr(config, "CONFIG_PATH", path)
+    loaded = config.load_config()
+    assert loaded.default_output_dir is None
+    assert not loaded.remember_password

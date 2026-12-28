@@ -1,4 +1,5 @@
 import subprocess
+import zipfile
 
 import pytest
 
@@ -247,12 +248,8 @@ def test_staging_falls_back_when_source_dir_unwritable(tmp_path, seven_zip, monk
     source_root = first.parent
 
     def patched_mkdir(self, *args, **kwargs):
-        # 只拒绝源目录下的创建，模拟安全软件拦截
-        try:
-            if self.parent == source_root or self == source_root / ".autounzip_staging":
-                raise PermissionError(13, "拒绝访问（模拟）")
-        except OSError:
-            pass
+        if self == source_root:
+            raise PermissionError(13, "拒绝访问（模拟）")
         return original_mkdir(self, *args, **kwargs)
 
     monkeypatch.setattr(pathlib.Path, "mkdir", patched_mkdir)
@@ -262,6 +259,7 @@ def test_staging_falls_back_when_source_dir_unwritable(tmp_path, seven_zip, monk
 
     monkeypatch.undo()
 
+    assert p.staging_fallback
     assert p.stage == Stage.DONE, p.failure_reason
     assert (out / "payload.txt").exists()
 
@@ -423,3 +421,79 @@ def test_progress_spans_both_stages(tmp_path, seven_zip):
         assert min(seen) >= 0
         # 中间应当出现 30~95 区间之外的推进（说明第二层也在报进度）
         assert max(seen) == 100
+
+
+def test_copy_failure_keeps_staging_and_blocks_cleanup(tmp_path):
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    payload = staging / "data.txt"
+    payload.write_text("content")
+    out = tmp_path / "out"
+    (out / "data.txt").mkdir(parents=True)
+    pipeline = Pipeline(print, staging_dir=staging, output_dir=out)
+    pipeline._finish(staging)
+    assert pipeline.stage == Stage.FAILED
+    assert payload.read_text() == "content"
+    assert pipeline.cleanup_sources()[1]
+
+
+def test_staging_is_unique_per_run(tmp_path):
+    pipeline = Pipeline(print, _source_root=tmp_path)
+    first = pipeline._pick_staging_dir()
+    second = pipeline._pick_staging_dir()
+    assert first.is_dir() and second.is_dir()
+    assert first != second
+
+
+def test_empty_inner_does_not_count_old_outputs(tmp_path):
+    inner = tmp_path / "empty.zip"
+    with zipfile.ZipFile(inner, "w"):
+        pass
+    outer = tmp_path / "outer.zip"
+    with zipfile.ZipFile(outer, "w") as archive:
+        archive.write(inner, "inner.789")
+    out = tmp_path / "out"
+    out.mkdir()
+    old = out / "old.txt"
+    old.write_text("keep")
+    pipeline = Pipeline(print)
+    pipeline.start(outer, "", "", out)
+    assert pipeline.stage == Stage.FAILED
+    assert not pipeline.outputs
+    assert old.read_text() == "keep"
+    assert pipeline.cleanup_sources()[1] and outer.exists()
+
+
+def test_inner_missing_volume_stops_before_publish(tmp_path, split_archive):
+    outer = tmp_path / "outer.zip"
+    with zipfile.ZipFile(outer, "w") as archive:
+        archive.write(split_archive, "inner.7z.001")
+    pipeline = Pipeline(print)
+    pipeline.start(outer, "", "TestPw", tmp_path / "out")
+    assert pipeline.stage == Stage.FAILED
+    assert "卷" in pipeline.failure_reason
+    assert pipeline.staging_dir.is_dir()
+    assert not pipeline.output_dir.exists()
+
+
+def test_cleanup_preserves_replaced_source(tmp_path):
+    source = tmp_path / "archive.zip"
+    with zipfile.ZipFile(source, "w") as archive:
+        archive.writestr("file.txt", "original")
+    pipeline = Pipeline(print)
+    pipeline.start(source, "", "", tmp_path / "out")
+    assert pipeline.stage == Stage.DONE
+    source.write_text("replacement")
+    removed, errors = pipeline.cleanup_sources()
+    assert removed == 0 and errors
+    assert source.read_text() == "replacement"
+
+
+def test_output_cannot_overwrite_source(tmp_path):
+    source = tmp_path / "archive.zip"
+    with zipfile.ZipFile(source, "w") as archive:
+        archive.writestr("archive.zip", "plain data")
+    pipeline = Pipeline(print)
+    pipeline.start(source, "", "", tmp_path)
+    assert pipeline.stage == Stage.FAILED
+    assert zipfile.is_zipfile(source)

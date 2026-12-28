@@ -11,8 +11,7 @@
        密码错   → "Wrong password?" / "Headers Error" / "Data Error in encrypted file"
        非压缩包 → "Is not archive" / "Cannot open the file as [...] archive"
 
-3. **绝不交互**。密码为空时必须显式传 `-p`（空值），否则 7z 会弹出
-   "Enter password:" 等待输入，在我们这种无控制台环境里会永久卡死。
+3. 密码通过标准输入传递，避免在命令行中暴露。
 
 4. **中文不乱码**。参数用 list 传给 CreateProcessW，输出加 `-sccUTF-8`。
 """
@@ -230,6 +229,27 @@ def _classify(returncode: int, text: str) -> tuple[str | None, str]:
     return "other", f"解压失败（7-Zip 返回 {returncode}）"
 
 
+def _run_7z(exe: Path, args: list[str], password: str) -> subprocess.CompletedProcess:
+    """7-Zip 按行读取密码。空密码也发送换行，避免等待控制台输入。"""
+    if "\n" in password or "\r" in password:
+        raise ValueError("密码不能包含换行符")
+    return subprocess.run(
+        [str(exe), *args, "-sccUTF-8"],
+        input=(password + "\n").encode("utf-8"),
+        capture_output=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+
+
+def run_listing(exe: Path, archive: Path, password: str) -> tuple[int, str]:
+    """分卷检查和文件清单共用同一套列表参数及编码。"""
+    try:
+        result = _run_7z(exe, ["l", "-slt", str(archive)], password)
+    except OSError as exc:
+        return -1, str(exc)
+    return result.returncode, (result.stdout + result.stderr).decode("utf-8", "replace")
+
+
 class SevenZipExtractor:
     name = "7z.exe"
 
@@ -254,28 +274,9 @@ class SevenZipExtractor:
                 error_detail=f"无法创建输出目录 {outdir}：{exc}",
             )
 
-        # 关键：即使密码为空也要传 -p，否则 7z 会弹出交互式密码提示并卡死。
-        # -bsp1 让进度百分比走 stdout，-bse1 保留错误到 stderr。
-        args = [
-            str(self.exe),
-            "x",
-            str(archive),
-            f"-o{outdir}",
-            f"-p{password}",
-            "-y",
-            "-sccUTF-8",
-            "-bsp1",
-            "-bse1",
-        ]
-
+        args = ["x", str(archive), f"-o{outdir}", "-y", "-bsp1", "-bse1"]
         try:
-            process = subprocess.Popen(
-                args,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-            stdout_bytes, stderr_bytes = process.communicate()
+            process = _run_7z(self.exe, args, password)
         except OSError as exc:
             return ExtractResult(
                 ok=False,
@@ -284,8 +285,8 @@ class SevenZipExtractor:
                 error_detail=f"无法启动 7-Zip：{exc}",
             )
 
-        stdout = stdout_bytes.decode("utf-8", "replace")
-        stderr = stderr_bytes.decode("utf-8", "replace")
+        stdout = process.stdout.decode("utf-8", "replace")
+        stderr = process.stderr.decode("utf-8", "replace")
 
         if on_progress:
             for match in _PROGRESS.finditer(stdout):
@@ -324,30 +325,12 @@ class SevenZipExtractor:
         文件系统——同名文件被覆盖时，内容、大小、时间都可能一模一样，看不出
         变化。直接读归档清单才是准确答案。
         """
-        try:
-            result = subprocess.run(
-                [str(self.exe), "l", "-slt", f"-p{password}", "-sccUTF-8", str(archive)],
-                capture_output=True,
-                stdin=subprocess.DEVNULL,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-        except OSError:
-            return []
-
-        if result.returncode != 0:
-            return []
-
-        text = result.stdout.decode("utf-8", "replace")
-        return _parse_entries(text)
+        code, text = run_listing(self.exe, archive, password)
+        return _parse_entries(text) if code == 0 else []
 
 
 def make_extractor(log: LogCallback) -> Extractor:
-    """选一个可用的内核，并把选择结果写进日志。
-
-    只有 7-Zip 一个内核。找不到就直接报错，不静默降级——降级的 py7zr
-    只支持 7z 格式、也不支持分卷校验，用户会拿到一个「能开但解不了」
-    的半残程序，比直接告诉他「7z.exe 不见了」更糟。
-    """
+    """探测 7-Zip 和实际可用的格式库。"""
     exe = find_seven_zip()
     if exe is None:
         raise KernelNotFound(
@@ -361,16 +344,22 @@ def make_extractor(log: LogCallback) -> Extractor:
 
     try:
         probe = subprocess.run(
-            [str(exe)],
+            [str(exe), "i", "-sccUTF-8"],
             capture_output=True,
             timeout=20,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        raise KernelNotFound(
-            f"找到了 {exe}，但无法执行它：{exc}\n\n"
-            "可能是被安全软件拦截了。请把它加入信任区后重试。"
-        ) from exc
+        raise KernelNotFound(f"无法启动 7-Zip（{exe}）：{exc}") from exc
+
+    if probe.returncode != 0:
+        code = probe.returncode & 0xFFFFFFFF
+        detail = probe.stderr.decode("utf-8", "replace").strip()
+        if code == 0xC0000142:
+            detail = "Windows 报告 DLL 初始化失败，请检查运行环境及程序目录的权限。"
+        raise KernelNotFound(f"7-Zip 启动失败（0x{code:08X}）\n{exe}\n{detail}")
+    if not exe.with_name("7z.dll").is_file() and exe.name.lower() == "7z.exe":
+        raise KernelNotFound(f"缺少解压组件：{exe.with_name('7z.dll')}")
 
     version_line = probe.stdout.decode("utf-8", "replace").splitlines()
     version = next((ln.strip() for ln in version_line if "7-Zip" in ln), "")

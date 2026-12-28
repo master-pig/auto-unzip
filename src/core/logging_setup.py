@@ -1,14 +1,9 @@
-"""运行日志：同时写界面和落盘。
-
-为什么必须落盘：接收方是非技术用户，出问题时没有任何控制台输出可供楼主诊断。
-日志文件是他唯一能发回来的现场。
-
-回调异常必须吞掉——UI 的 bug 不该打断正在进行的解压。
-"""
+"""界面显示原始日志，写入磁盘前替换用户主目录。"""
 
 from __future__ import annotations
 
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -37,21 +32,10 @@ def _rotate_in(directory: Path) -> None:
 
 
 def _log_candidates(preferred: Path | None = None) -> list[Path]:
-    """日志目录候选，按优先级。
-
-    实测过安全软件（火绒等）会拦截未签名 exe 写入用户目录（APPDATA /
-    下载目录），但允许写程序自己所在的目录。所以把程序目录也放进候选，
-    并放在靠前的位置——它最不容易被拦。
-    """
+    """依次尝试指定目录、用户数据目录和程序目录。"""
     candidates: list[Path] = []
     if preferred is not None:
         candidates.append(preferred)
-
-    # 程序所在目录最可靠：安全软件通常允许程序写自己的安装位置
-    try:
-        candidates.append(Path(sys.executable).resolve().parent / "logs")
-    except OSError:
-        pass
 
     appdata = os.environ.get("APPDATA")
     if appdata:
@@ -60,17 +44,17 @@ def _log_candidates(preferred: Path | None = None) -> list[Path]:
     if local:
         candidates.append(Path(local) / APP_NAME / "logs")
 
+    try:
+        candidates.append(Path(sys.executable).resolve().parent / "logs")
+    except OSError:
+        pass
     return candidates
 
 
 def setup_logging(
     on_line: Callable[[str], None], preferred_dir: Path | None = None
 ) -> Path:
-    """初始化日志，返回本次的日志文件路径。
-
-    依次尝试多个目录：APPDATA 被安全软件锁住或权限不足时（本机实测出现过），
-    退到 LOCALAPPDATA，再退到程序目录，保证任何情况下都有地方落盘。
-    """
+    """初始化日志，返回本次的日志文件路径。"""
     global _stream, _callback, LOG_DIR
 
     close()
@@ -80,11 +64,6 @@ def setup_logging(
     for directory in _log_candidates(preferred_dir):
         try:
             directory.mkdir(parents=True, exist_ok=True)
-            # 先探一下是否真的可写，避免 open 成功但写入被拦
-            probe = directory / ".write_test"
-            probe.write_text("x", encoding="utf-8")
-            probe.unlink()
-
             _rotate_in(directory)
             stamp = time.strftime("%Y%m%d-%H%M%S")
             path = directory / f"run-{stamp}.log"
@@ -102,6 +81,14 @@ def setup_logging(
     return Path(f"unavailable：{' / '.join(tried)}")
 
 
+def _redact_home(message: str) -> str:
+    # Windows 异常消息可能使用转义后的反斜杠，界面仍显示原路径。
+    home = str(Path.home())
+    for prefix in {home, home.replace("\\", "/"), home.replace("\\", "\\\\")}:
+        message = re.sub(re.escape(prefix), "%USERPROFILE%", message, flags=re.IGNORECASE)
+    return message
+
+
 def log(message: str) -> None:
     """写一行日志。任何异常都不向外抛。"""
     stamp = time.strftime("%H:%M:%S")
@@ -109,7 +96,7 @@ def log(message: str) -> None:
 
     if _stream is not None:
         try:
-            _stream.write(line + "\n")
+            _stream.write(_redact_home(line) + "\n")
             _stream.flush()
         except (OSError, ValueError):
             pass
