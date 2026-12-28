@@ -43,12 +43,10 @@ try {
         }
     }
 
-    # 发行包里要带这两个文件：README 是用户文档，
-    # THIRD-PARTY-NOTICES 是 7-Zip 的 LGPL 许可声明，缺了就违反分发要求。
-    $readme = Join-Path $root "README.md"
-    $notices = Join-Path $root "THIRD-PARTY-NOTICES.txt"
-    foreach ($doc in @($readme, $notices)) {
-        if (-not (Test-Path $doc)) {
+    $releaseDocs = @("README.md", "LICENSE", "THIRD-PARTY-NOTICES.txt")
+    foreach ($name in $releaseDocs) {
+        $doc = Join-Path $root $name
+        if (-not (Test-Path -LiteralPath $doc -PathType Leaf)) {
             throw "缺少发行文档：$doc"
         }
     }
@@ -216,8 +214,9 @@ finally:
 
     # 发行文档与 exe 同层，解压即可看到
     Write-Host "== 补入发行文档 ==" -ForegroundColor Cyan
-    Copy-Item $readme  (Join-Path $stage "README.md") -Force
-    Copy-Item $notices (Join-Path $stage "THIRD-PARTY-NOTICES.txt") -Force
+    foreach ($name in $releaseDocs) {
+        Copy-Item -LiteralPath (Join-Path $root $name) -Destination $stage -Force
+    }
 
     Write-Host "== 压缩发行包 ==" -ForegroundColor Cyan
     $dist = Join-Path $root "dist"
@@ -254,9 +253,8 @@ finally:
         if (-not ($archive.Entries | Where-Object { $_.FullName -eq "AutoUnzip/AutoUnzip.exe" })) {
             throw "zip 内缺少 AutoUnzip/AutoUnzip.exe，顶层结构不对"
         }
-        # 发行文档必须在 exe 同层：README 是用户文档，
-        # THIRD-PARTY-NOTICES 承载 LGPL 声明，缺了不该发出去。
-        foreach ($doc in @("AutoUnzip/README.md", "AutoUnzip/THIRD-PARTY-NOTICES.txt")) {
+        foreach ($name in $releaseDocs) {
+            $doc = "AutoUnzip/$name"
             if (-not ($archive.Entries | Where-Object { $_.FullName -eq $doc })) {
                 throw "zip 内缺少 $doc"
             }

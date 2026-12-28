@@ -84,7 +84,7 @@ powershell -ExecutionPolicy Bypass -File build\build.ps1
 ```
 
 脚本会依次完成：用 PyInstaller 以 onedir 方式构建、裁剪用不到的 Tcl/Tk 资源、
-补入 `README.md` 与 `THIRD-PARTY-NOTICES.txt`、压缩成发行包。
+补入 `README.md`、`LICENSE` 与 `THIRD-PARTY-NOTICES.txt`、压缩成发行包。
 
 **产物**
 
@@ -152,6 +152,13 @@ py -3.11 -m venv .venv
 - 不做密码爆破。
 - 分卷必须放在同一个文件夹里，不支持跨目录。
 - 最多解压两层，第三层压缩包作为文件保留。
+
+## 许可证
+
+AutoUnzip 的原创代码采用 [MIT 许可证](LICENSE)，版权所有 © 2026 master-pig。
+分发本软件的副本或实质性部分时，请保留版权声明和许可声明。
+
+第三方组件按各自的许可条款分发，详见 [第三方声明](THIRD-PARTY-NOTICES.txt)。
 
 ## 第三方组件
 
